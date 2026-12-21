@@ -51,4 +51,22 @@ public:
 	// --- 자판기 아이템 목록 ---
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Balance|Items")
 	TArray<FHeartItemData> Items;
+
+	// --- 이상 징후(Anomaly) 설정 ---
+
+	/** 라운드 시작 후 첫 이상 징후가 뜨기 전까지의 유예 시간 (초) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anomaly", meta = (ClampMin = "0.5"))
+	float FirstAnomalyDelay = 2.0f;
+
+	/** 이상 징후 종료 후 다음 예고까지의 최소 대기 시간 (초) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anomaly", meta = (ClampMin = "0.5"))
+	float AnomalyIntervalMin = 3.0f;
+
+	/** 이상 징후 종료 후 다음 예고까지의 최대 대기 시간 (초) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anomaly", meta = (ClampMin = "0.5"))
+	float AnomalyIntervalMax = 5.0f;
+
+	/** 라운드 중 랜덤으로 발생할 이상 징후 목록 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anomaly")
+	TArray<FMachineAnomalyData> Anomalies;
 };

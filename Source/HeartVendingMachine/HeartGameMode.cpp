@@ -1,3 +1,6 @@
+#include "HeartLogSubsystem.h"
+#include "Engine/GameInstance.h"
+/// 게임 인스턴스에 로그 서브시스템을 추가하여 세션별 CSV 파일 기록
 #include "HeartGameMode.h"
 #include "HeartBalanceConfig.h"
 
@@ -27,7 +30,6 @@ void AHeartGameMode::StartRound(int32 RoundNumber)
 		return;
 	}
 
-	// 런타임 상태 초기화
 	RuntimeState = FHeartRuntimeState();
 	RuntimeState.CurrentRound = FMath::Max(1, RoundNumber);
 	RuntimeState.RemainingTime = BalanceConfig->RoundDuration;
@@ -37,15 +39,24 @@ void AHeartGameMode::StartRound(int32 RoundNumber)
 	RuntimeState.bIsOverloaded = false;
 	RuntimeState.OverloadRemainingTime = 0.0f;
 
-	// 라운드 로그 초기화
 	CurrentRoundLog = FHeartRoundLog();
 	CurrentRoundLog.RoundIndex = RuntimeState.CurrentRound;
 	CurrentRoundLog.MinMarginReached = 100.0f;
 
-	// 라운드마다 드리프트 방향을 좌(-1) 또는 우(+1)로 랜덤 설정
 	CurrentDriftDirection = FMath::RandBool() ? 1.0f : -1.0f;
 
 	ItemCooldownMap.Empty();
+	PendingActions.Empty();
+
+	// 이상 징후 상태 초기화
+	ActiveAnomalyIndex = INDEX_NONE;
+	TimeUntilNextAnomaly = BalanceConfig->FirstAnomalyDelay;
+	RuntimeState.AnomalyPhase = EAnomalyPhase::None;
+	RuntimeState.CurrentAnomalyText = FText::GetEmpty();
+	RuntimeState.AnomalyRemainingTime = 0.0f;
+	RuntimeState.CurrentAnomalySound = nullptr;
+	RuntimeState.PendingActionCount = 0;
+
 	bIsRoundActive = true;
 
 	UpdateVisualRatios();
@@ -61,22 +72,43 @@ void AHeartGameMode::Tick(float DeltaSeconds)
 		return;
 	}
 
-	// 1. 개별 버튼 쿨타임 갱신
+	// 1. 쿨타임 & 지연 발동 큐 갱신
 	UpdateCooldowns(DeltaSeconds);
+	UpdatePendingActions(DeltaSeconds);
+	if (!bIsRoundActive) // 지연 액션 발동으로 즉시 실패한 경우 중단
+	{
+		return;
+	}
 
-	// 2. 라운드 타이머 차감
+	// 2. 이상 징후 상태 머신 갱신 (순간 충격 포함)
+	UpdateAnomaly(DeltaSeconds);
+	if (!bIsRoundActive) // 순간 충격으로 즉시 실패한 경우 중단
+	{
+		return;
+	}
+
+	// 3. 라운드 타이머 차감
 	RuntimeState.RemainingTime = FMath::Max(0.0f, RuntimeState.RemainingTime - DeltaSeconds);
 
-	// 3. 자연 드리프트 적용
-	const float DriftSpeed = BalanceConfig->BaseDriftSpeed
-		+ (RuntimeState.CurrentRound - 1) * BalanceConfig->DriftEscalationPerRound;
-	RuntimeState.CurrentBalance = FMath::Clamp(
-		RuntimeState.CurrentBalance + (CurrentDriftDirection * DriftSpeed * DeltaSeconds),
-		-100.0f,
-		100.0f
-	);
+	// 4. 자연 드리프트 + 이상 징후 드리프트 오프셋 적용
+	const float BaseDrift = (BalanceConfig->BaseDriftSpeed
+		+ (RuntimeState.CurrentRound - 1) * BalanceConfig->DriftEscalationPerRound)
+		* CurrentDriftDirection;
 
-	// 4. 과부하 타이머 또는 여백 자연 회복 처리
+	float AnomalyDriftOffset = 0.0f;
+	float RecoveryMultiplier = 1.0f;
+
+	if (RuntimeState.AnomalyPhase == EAnomalyPhase::Active
+		&& BalanceConfig->Anomalies.IsValidIndex(ActiveAnomalyIndex))
+	{
+		const FMachineAnomalyData& ActiveAnomaly = BalanceConfig->Anomalies[ActiveAnomalyIndex];
+		AnomalyDriftOffset = ActiveAnomaly.DriftVelocityOffset;
+		RecoveryMultiplier = ActiveAnomaly.MarginRecoveryMultiplier;
+	}
+
+	ApplyBalanceDelta((BaseDrift + AnomalyDriftOffset) * DeltaSeconds);
+
+	// 5. 과부하 타이머 또는 전력(여백) 자연 회복 처리
 	if (RuntimeState.bIsOverloaded)
 	{
 		RuntimeState.OverloadRemainingTime -= DeltaSeconds;
@@ -84,7 +116,6 @@ void AHeartGameMode::Tick(float DeltaSeconds)
 		{
 			RuntimeState.bIsOverloaded = false;
 			RuntimeState.OverloadRemainingTime = 0.0f;
-			// 해제 직후 재과부하 방지를 위해 최소 여유분 복구
 			RuntimeState.CurrentMargin = FMath::Max(RuntimeState.CurrentMargin, 50.0f);
 			RuntimeState.TimeSinceLastInput = 0.0f;
 		}
@@ -95,21 +126,19 @@ void AHeartGameMode::Tick(float DeltaSeconds)
 		if (RuntimeState.TimeSinceLastInput >= BalanceConfig->MarginRecoveryDelay)
 		{
 			RuntimeState.CurrentMargin = FMath::Clamp(
-				RuntimeState.CurrentMargin + (BalanceConfig->MarginRecoveryRate * DeltaSeconds),
+				RuntimeState.CurrentMargin + (BalanceConfig->MarginRecoveryRate * RecoveryMultiplier * DeltaSeconds),
 				0.0f,
 				100.0f
 			);
 		}
 	}
 
-	// 5. 안전 구간 체류 시간 집계 및 연출용 정규화 값 갱신
+	// 6. 안전 구간 체류 시간 집계 및 상태 방송
 	if (FMath::Abs(RuntimeState.CurrentBalance) <= BalanceConfig->SafeZoneHalfWidth)
 	{
 		CurrentRoundLog.TimeInSafeZone += DeltaSeconds;
 	}
 	UpdateVisualRatios();
-
-	// 6. 상태 방송
 	OnStateUpdated.Broadcast(RuntimeState);
 
 	// 7. 종료 조건 판정
@@ -128,17 +157,11 @@ void AHeartGameMode::Tick(float DeltaSeconds)
 
 bool AHeartGameMode::TryUseItem(int32 ItemIndex)
 {
-	if (!bIsRoundActive || !BalanceConfig)
+	if (!bIsRoundActive || !BalanceConfig || !BalanceConfig->Items.IsValidIndex(ItemIndex))
 	{
 		return false;
 	}
 
-	if (!BalanceConfig->Items.IsValidIndex(ItemIndex))
-	{
-		return false;
-	}
-
-	// 과부하 상태에서는 모든 버튼 잠금
 	if (RuntimeState.bIsOverloaded)
 	{
 		return false;
@@ -146,7 +169,6 @@ bool AHeartGameMode::TryUseItem(int32 ItemIndex)
 
 	const FHeartItemData& Item = BalanceConfig->Items[ItemIndex];
 
-	// 개별 버튼 쿨타임 확인
 	if (const float* RemainingCD = ItemCooldownMap.Find(Item.ItemID))
 	{
 		if (*RemainingCD > 0.0f)
@@ -155,12 +177,10 @@ bool AHeartGameMode::TryUseItem(int32 ItemIndex)
 		}
 	}
 
-	// 효과 적용
-	RuntimeState.CurrentBalance = FMath::Clamp(RuntimeState.CurrentBalance + Item.BalanceDelta, -100.0f, 100.0f);
+	// 전력(여백) 소모 및 쿨타임은 클릭 즉시 적용 (음수 비용이면 전력 회복)
 	RuntimeState.CurrentMargin = FMath::Clamp(RuntimeState.CurrentMargin - Item.MarginCost, 0.0f, 100.0f);
 	RuntimeState.TimeSinceLastInput = 0.0f;
 
-	// 쿨타임 및 로그 갱신
 	if (Item.Cooldown > 0.0f)
 	{
 		ItemCooldownMap.Add(Item.ItemID, Item.Cooldown);
@@ -168,7 +188,7 @@ bool AHeartGameMode::TryUseItem(int32 ItemIndex)
 	CurrentRoundLog.TotalClicks++;
 	CurrentRoundLog.MinMarginReached = FMath::Min(CurrentRoundLog.MinMarginReached, RuntimeState.CurrentMargin);
 
-	// 여백 고갈 시 과부하 진입
+	// 과부하 진입 체크
 	if (RuntimeState.CurrentMargin <= 0.0f)
 	{
 		RuntimeState.bIsOverloaded = true;
@@ -177,16 +197,150 @@ bool AHeartGameMode::TryUseItem(int32 ItemIndex)
 		OnOverloadTriggered.Broadcast();
 	}
 
+	// 즉시 발동 vs 지연 발동 분기
+	if (Item.ActivationDelay <= 0.0f)
+	{
+		ApplyBalanceDelta(Item.BalanceDelta);
+	}
+	else
+	{
+		FPendingItemAction NewAction;
+		NewAction.ItemID = Item.ItemID;
+		NewAction.BalanceDelta = Item.BalanceDelta;
+		NewAction.RemainingDelay = Item.ActivationDelay;
+		PendingActions.Add(NewAction);
+		RuntimeState.PendingActionCount = PendingActions.Num();
+
+		UE_LOG(LogTemp, Log, TEXT("[HeartGameMode] 지연 모듈 예약: %s (%.2f초 후 %.1f 적용)"),
+			*Item.ItemID.ToString(), Item.ActivationDelay, Item.BalanceDelta);
+	}
+
 	UpdateVisualRatios();
 	OnStateUpdated.Broadcast(RuntimeState);
 
-	// 클릭 결과로 끝단에 도달한 경우도 즉시 실패 체크
 	if (BalanceConfig->bInstantFailAtLimit && FMath::Abs(RuntimeState.CurrentBalance) >= 100.0f)
 	{
 		EndRound(false);
 	}
 
 	return true;
+}
+
+void AHeartGameMode::UpdatePendingActions(float DeltaSeconds)
+{
+	if (PendingActions.IsEmpty())
+	{
+		return;
+	}
+
+	for (int32 i = PendingActions.Num() - 1; i >= 0; --i)
+	{
+		PendingActions[i].RemainingDelay -= DeltaSeconds;
+		if (PendingActions[i].RemainingDelay <= 0.0f)
+		{
+			const FPendingItemAction Executed = PendingActions[i];
+			PendingActions.RemoveAtSwap(i);
+
+			ApplyBalanceDelta(Executed.BalanceDelta);
+			UE_LOG(LogTemp, Log, TEXT("[HeartGameMode] 지연 모듈 발동: %s (Delta: %.1f)"),
+				*Executed.ItemID.ToString(), Executed.BalanceDelta);
+
+			if (BalanceConfig->bInstantFailAtLimit && FMath::Abs(RuntimeState.CurrentBalance) >= 100.0f)
+			{
+				RuntimeState.PendingActionCount = PendingActions.Num();
+				UpdateVisualRatios();
+				OnStateUpdated.Broadcast(RuntimeState);
+				EndRound(false);
+				return;
+			}
+		}
+	}
+
+	RuntimeState.PendingActionCount = PendingActions.Num();
+}
+
+void AHeartGameMode::UpdateAnomaly(float DeltaSeconds)
+{
+	if (BalanceConfig->Anomalies.IsEmpty())
+	{
+		return;
+	}
+
+	switch (RuntimeState.AnomalyPhase)
+	{
+	case EAnomalyPhase::None:
+		TimeUntilNextAnomaly -= DeltaSeconds;
+		if (TimeUntilNextAnomaly <= 0.0f)
+		{
+			ActiveAnomalyIndex = FMath::RandRange(0, BalanceConfig->Anomalies.Num() - 1);
+			const FMachineAnomalyData& NextAnomaly = BalanceConfig->Anomalies[ActiveAnomalyIndex];
+
+			RuntimeState.AnomalyPhase = EAnomalyPhase::Warning;
+			RuntimeState.CurrentAnomalyText = NextAnomaly.WarningText;
+			RuntimeState.AnomalyRemainingTime = NextAnomaly.WarningDuration;
+			RuntimeState.CurrentAnomalySound = NextAnomaly.WarningSound;
+
+			UE_LOG(LogTemp, Warning, TEXT("[Anomaly] WARNING: %s (%.1f초 후 발동)"),
+				*NextAnomaly.AnomalyID.ToString(), NextAnomaly.WarningDuration);
+		}
+		break;
+
+	case EAnomalyPhase::Warning:
+		RuntimeState.AnomalyRemainingTime -= DeltaSeconds;
+		if (RuntimeState.AnomalyRemainingTime <= 0.0f)
+		{
+			const FMachineAnomalyData& CurrentAnomaly = BalanceConfig->Anomalies[ActiveAnomalyIndex];
+
+			RuntimeState.AnomalyPhase = EAnomalyPhase::Active;
+			RuntimeState.AnomalyRemainingTime = CurrentAnomaly.ActiveDuration;
+			RuntimeState.CurrentAnomalySound = CurrentAnomaly.ActiveSound;
+
+			// 발동 순간 충격량 적용
+			if (!FMath::IsNearlyZero(CurrentAnomaly.InstantBalanceImpulse))
+			{
+				ApplyBalanceDelta(CurrentAnomaly.InstantBalanceImpulse);
+			}
+
+			UE_LOG(LogTemp, Warning, TEXT("[Anomaly] ACTIVE: %s (지속: %.1f초, 충격: %.1f, 드리프트: %.1f)"),
+				*CurrentAnomaly.AnomalyID.ToString(),
+				CurrentAnomaly.ActiveDuration,
+				CurrentAnomaly.InstantBalanceImpulse,
+				CurrentAnomaly.DriftVelocityOffset);
+
+
+			if (BalanceConfig->bInstantFailAtLimit && FMath::Abs(RuntimeState.CurrentBalance) >= 100.0f)
+			{
+				UpdateVisualRatios();
+				OnStateUpdated.Broadcast(RuntimeState);
+				EndRound(false);
+				return;
+			}
+		}
+		break;
+
+	case EAnomalyPhase::Active:
+		RuntimeState.AnomalyRemainingTime -= DeltaSeconds;
+		if (RuntimeState.AnomalyRemainingTime <= 0.0f)
+		{
+			UE_LOG(LogTemp, Log, TEXT("[Anomaly] RESOLVED: 정상 복귀"));
+
+			ActiveAnomalyIndex = INDEX_NONE;
+			RuntimeState.AnomalyPhase = EAnomalyPhase::None;
+			RuntimeState.CurrentAnomalyText = FText::GetEmpty();
+			RuntimeState.AnomalyRemainingTime = 0.0f;
+			RuntimeState.CurrentAnomalySound = nullptr;
+
+			const float MinInterval = FMath::Min(BalanceConfig->AnomalyIntervalMin, BalanceConfig->AnomalyIntervalMax);
+			const float MaxInterval = FMath::Max(BalanceConfig->AnomalyIntervalMin, BalanceConfig->AnomalyIntervalMax);
+			TimeUntilNextAnomaly = FMath::FRandRange(MinInterval, MaxInterval);
+		}
+		break;
+	}
+}
+
+void AHeartGameMode::ApplyBalanceDelta(float Delta)
+{
+	RuntimeState.CurrentBalance = FMath::Clamp(RuntimeState.CurrentBalance + Delta, -100.0f, 100.0f);
 }
 
 float AHeartGameMode::GetItemRemainingCooldown(int32 ItemIndex) const

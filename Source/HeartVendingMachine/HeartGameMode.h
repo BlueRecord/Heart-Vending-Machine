@@ -1,8 +1,6 @@
 #pragma once
 
-#include "HeartLogSubsystem.h"
-#include "Engine/GameInstance.h"
-/// 게임 인스턴스에 로그 서브시스템을 추가하여 세션별 CSV 파일 기록
+
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
 #include "HeartTypes.h"
@@ -63,8 +61,19 @@ public:
 	FOnHeartOverloadTriggered OnOverloadTriggered;
 
 private:
+	/** 지연 발동 대기 항목 (C++ 내부 전용) */
+	struct FPendingItemAction
+	{
+		FName ItemID = NAME_None;
+		float BalanceDelta = 0.0f;
+		float RemainingDelay = 0.0f;
+	};
+
 	void UpdateVisualRatios();
 	void UpdateCooldowns(float DeltaSeconds);
+	void UpdatePendingActions(float DeltaSeconds);
+	void UpdateAnomaly(float DeltaSeconds);
+	void ApplyBalanceDelta(float Delta);
 	void EndRound(bool bSurvived);
 
 	UPROPERTY()
@@ -74,8 +83,14 @@ private:
 	FHeartRoundLog CurrentRoundLog;
 
 	bool bIsRoundActive = false;
-	float CurrentDriftDirection = 1.0f; // +1.0 또는 -1.0
+	float CurrentDriftDirection = 1.0f;
 
-	/** ItemID별 남은 쿨타임 추적 */
 	TMap<FName, float> ItemCooldownMap;
+
+	/** 지연 발동 대기 큐 */
+	TArray<FPendingItemAction> PendingActions;
+
+	/** 이상 징후 상태 머신용 내부 변수 */
+	float TimeUntilNextAnomaly = 0.0f;
+	int32 ActiveAnomalyIndex = INDEX_NONE;
 };

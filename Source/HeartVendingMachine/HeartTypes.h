@@ -3,8 +3,8 @@
 #include "CoreMinimal.h"
 #include "HeartTypes.generated.h"
 
+class USoundBase;
 
-/* 다른 로직들에 쓰일 기본 구조체 정의 파일*/
 /** 자판기 버튼(아이템) 1개의 데이터 - 추후 아이템 추가 시 DataAsset 배열에만 추가 */
 USTRUCT(BlueprintType)
 struct FHeartItemData
@@ -21,13 +21,72 @@ struct FHeartItemData
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Item")
 	float BalanceDelta = 0.0f;
 
-	/** 클릭 시 소모되는 여백 */
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Item", meta = (ClampMin = "0.0"))
+	/** 클릭 시 소모되는 여백 (음수 입력 시 전력 회복 모듈로 활용 가능) */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Item")
 	float MarginCost = 15.0f;
 
 	/** 개별 버튼 쿨타임 (초) */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Item", meta = (ClampMin = "0.0"))
 	float Cooldown = 0.5f;
+
+	/** 버튼 클릭 후 효과가 적용되기까지의 시차 (초, 0이면 즉시 발동) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Item", meta = (ClampMin = "0.0"))
+	float ActivationDelay = 0.0f;
+
+	/** 버튼 클릭(사용 성공) 시 재생할 효과음 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Item|Audio")
+	TObjectPtr<USoundBase> ClickSound = nullptr;
+};
+
+/** 이상 징후 진행 단계 (FHeartRuntimeState보다 먼저 선언되어야 함) */
+UENUM(BlueprintType)
+enum class EAnomalyPhase : uint8
+{
+	None    UMETA(DisplayName = "정상"),
+	Warning UMETA(DisplayName = "예고 중"),
+	Active  UMETA(DisplayName = "발동 중")
+};
+
+/** 이상 현상 데이터 */
+USTRUCT(BlueprintType)
+struct FMachineAnomalyData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Anomaly")
+	FName AnomalyID = NAME_None;
+
+	/** HUD 경고 배너에 표시할 문구 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Anomaly")
+	FText WarningText;
+
+	/** 예고 지속 시간 (초) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Anomaly", meta = (ClampMin = "0.5"))
+	float WarningDuration = 2.0f;
+
+	/** 실제 이상 상태 지속 시간 (초) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Anomaly", meta = (ClampMin = "0.1"))
+	float ActiveDuration = 3.0f;
+
+	/** Active 동안 자연 드리프트에 더해질 방향/속도 (-는 냉각, +는 과열) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Anomaly")
+	float DriftVelocityOffset = 0.0f;
+
+	/** Warning 종료 후 Active 진입 순간 1회 가해지는 밸런스 충격량 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Anomaly")
+	float InstantBalanceImpulse = 0.0f;
+
+	/** Active 동안 전력(Margin) 자연 회복 속도 배율 (1.0 = 정상, 0.5 = 절반) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Anomaly", meta = (ClampMin = "0.0"))
+	float MarginRecoveryMultiplier = 1.0f;
+
+	/** 예고(Warning) 진입 시 1회 재생할 효과음 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Anomaly|Audio")
+	TObjectPtr<USoundBase> WarningSound = nullptr;
+
+	/** 발동(Active) 진입 시 1회 재생할 효과음 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Anomaly|Audio")
+	TObjectPtr<USoundBase> ActiveSound = nullptr;
 };
 
 /** 매 틱 갱신되는 실시간 상태 (UI와 3D 배경은 이 구조체만 구독) */
@@ -64,6 +123,26 @@ struct FHeartRuntimeState
 	/** 연출용 위험도 (0.0: 안전 구간 내부 ~ 1.0: 끝단 도달, 비네팅/조명용) */
 	UPROPERTY(BlueprintReadOnly, Category = "Visual")
 	float DangerRatio = 0.0f;
+
+	/** 현재 자판기 이상 징후 단계 */
+	UPROPERTY(BlueprintReadOnly, Category = "Runtime|Anomaly")
+	EAnomalyPhase AnomalyPhase = EAnomalyPhase::None;
+
+	/** 현재 예고/발동 중인 이상 징후 문구 */
+	UPROPERTY(BlueprintReadOnly, Category = "Runtime|Anomaly")
+	FText CurrentAnomalyText;
+
+	/** 현재 단계(Warning 또는 Active)의 남은 시간 */
+	UPROPERTY(BlueprintReadOnly, Category = "Runtime|Anomaly")
+	float AnomalyRemainingTime = 0.0f;
+
+	/** 지연 발동 대기 중인 모듈 개수 (UI 피드백용) */
+	UPROPERTY(BlueprintReadOnly, Category = "Runtime")
+	int32 PendingActionCount = 0;
+
+	/** 현재 이상 징후 단계에서 재생할 효과음 (None이면 nullptr) */
+	UPROPERTY(BlueprintReadOnly, Category = "Runtime|Anomaly")
+	TObjectPtr<USoundBase> CurrentAnomalySound = nullptr;
 };
 
 /** 라운드 종료 시 CSV로 기록할 밸런싱 로그 */
