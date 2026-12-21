@@ -1,9 +1,54 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/DataTable.h"
 #include "HeartTypes.generated.h"
 
 class USoundBase;
+
+UENUM(BlueprintType)
+enum class EHeartGamePhase : uint8
+{
+	MainMenu    UMETA(DisplayName = "메인 메뉴"),
+	StageIntro  UMETA(DisplayName = "스테이지 도입"),
+	Playing     UMETA(DisplayName = "플레이 중"),
+	StageOutro  UMETA(DisplayName = "스테이지 종료"),
+	Ending      UMETA(DisplayName = "엔딩")
+};
+
+USTRUCT(BlueprintType)
+struct FHeartStageData : public FTableRowBase
+{
+	GENERATED_BODY()
+
+	// 기존 RoundIndex (1~10)와 1:1 매핑
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stage")
+	int32 StageIndex = 1;
+
+	// 승강장 시계 표시 (예: "03:02 AM")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stage")
+	FText TimeLabel;
+
+	// 방문객 이름/직함
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Visitor")
+	FText VisitorName;
+
+	// 스테이지별 방문객 3D 외형 (미지정 시 기본 메시 유지)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Visitor")
+	TObjectPtr<USkeletalMesh> VisitorMesh = nullptr;
+
+	// 플레이 시작 전 대사
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dialogue", meta = (MultiLine = true))
+	FText IntroDialogue;
+
+	// 생존 시 결과 대사
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dialogue", meta = (MultiLine = true))
+	FText SuccessDialogue;
+
+	// 실패 시 결과 대사
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dialogue", meta = (MultiLine = true))
+	FText FailDialogue;
+};
 
 /** 자판기 버튼(아이템) 1개의 데이터 - 추후 아이템 추가 시 DataAsset 배열에만 추가 */
 USTRUCT(BlueprintType)

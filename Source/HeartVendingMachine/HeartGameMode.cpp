@@ -1,7 +1,7 @@
+#include "HeartGameMode.h"
 #include "HeartLogSubsystem.h"
 #include "Engine/GameInstance.h"
 /// 게임 인스턴스에 로그 서브시스템을 추가하여 세션별 CSV 파일 기록
-#include "HeartGameMode.h"
 #include "HeartBalanceConfig.h"
 
 AHeartGameMode::AHeartGameMode()
@@ -20,7 +20,14 @@ void AHeartGameMode::BeginPlay()
 		return;
 	}
 
-	StartRound(1);
+	if (bStartInMainMenu)
+	{
+		SetGamePhase(EHeartGamePhase::MainMenu);
+	}
+	else
+	{
+		StartGame();
+	}
 }
 
 void AHeartGameMode::StartRound(int32 RoundNumber)
@@ -66,6 +73,10 @@ void AHeartGameMode::StartRound(int32 RoundNumber)
 void AHeartGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (CurrentPhase != EHeartGamePhase::Playing)
+	{
+		return;
+	}
 
 	if (!bIsRoundActive || !BalanceConfig)
 	{
@@ -415,4 +426,93 @@ void AHeartGameMode::EndRound(bool bSurvived)
 	}
 
 	OnRoundEnded.Broadcast(CurrentRoundLog);
+	bLastRoundSurvived = bSurvived;
+	SetGamePhase(EHeartGamePhase::StageOutro);
+}
+
+void AHeartGameMode::StartGame()
+{
+	CurrentStageIndex = 1;
+	bLastRoundSurvived = false;
+	SetGamePhase(EHeartGamePhase::StageIntro);
+}
+
+void AHeartGameMode::BeginStagePlay()
+{
+	if (CurrentPhase != EHeartGamePhase::StageIntro && CurrentPhase != EHeartGamePhase::StageOutro)
+	{
+		return;
+	}
+
+	SetGamePhase(EHeartGamePhase::Playing);
+	StartRound(CurrentStageIndex); // 기존 라운드 시작 함수명과 다르면 맞춰서 호출
+}
+
+void AHeartGameMode::ProceedAfterOutro()
+{
+	if (CurrentPhase != EHeartGamePhase::StageOutro)
+	{
+		return;
+	}
+
+	if (bLastRoundSurvived)
+	{
+		if (CurrentStageIndex >= MaxStages)
+		{
+			SetGamePhase(EHeartGamePhase::Ending);
+		}
+		else
+		{
+			CurrentStageIndex++;
+			SetGamePhase(EHeartGamePhase::StageIntro);
+		}
+	}
+	else
+	{
+		// 실패 시에는 입장 연출 생략하고 바로 재도전
+		BeginStagePlay();
+	}
+}
+
+bool AHeartGameMode::GetStageData(int32 StageIndex, FHeartStageData& OutStageData) const
+{
+	if (StageDataTable)
+	{
+		TArray<FHeartStageData*> AllRows;
+		StageDataTable->GetAllRows<FHeartStageData>(TEXT("HeartGameMode::GetStageData"), AllRows);
+
+		for (const FHeartStageData* Row : AllRows)
+		{
+			if (Row && Row->StageIndex == StageIndex)
+			{
+				OutStageData = *Row;
+				return true;
+			}
+		}
+	}
+
+	// DataTable 미할당 또는 행 누락 시 안전한 기본값 폴백
+	OutStageData = FHeartStageData();
+	OutStageData.StageIndex = StageIndex;
+	OutStageData.TimeLabel = FText::FromString(FString::Printf(TEXT("03:%02d AM"), StageIndex * 5));
+	OutStageData.VisitorName = FText::FromString(TEXT("익명의 승객"));
+	OutStageData.IntroDialogue = FText::FromString(TEXT("...음료 하나만 뽑아갈게요."));
+	OutStageData.SuccessDialogue = FText::FromString(TEXT("고맙습니다."));
+	OutStageData.FailDialogue = FText::FromString(TEXT("...기계가 고장 났나 보네요."));
+	return false;
+}
+
+void AHeartGameMode::SetGamePhase(EHeartGamePhase NewPhase)
+{
+	CurrentPhase = NewPhase;
+
+	FHeartStageData StageData;
+	GetStageData(CurrentStageIndex, StageData);
+
+	UE_LOG(LogTemp, Log, TEXT("[HeartGameMode] Phase Changed -> %d | Stage: %d | LastSurvived: %s"),
+		static_cast<int32>(NewPhase),
+		CurrentStageIndex,
+		bLastRoundSurvived ? TEXT("YES") : TEXT("NO"));
+
+	OnGamePhaseChanged.Broadcast(NewPhase, StageData, bLastRoundSurvived);
 }

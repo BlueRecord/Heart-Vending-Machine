@@ -12,6 +12,13 @@ class UHeartBalanceConfig;
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnHeartStateUpdated, const FHeartRuntimeState&, NewState);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnHeartRoundEnded, const FHeartRoundLog&, RoundLog);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnHeartOverloadTriggered);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(
+	FOnGamePhaseChanged,
+	EHeartGamePhase, NewPhase,
+	const FHeartStageData&, StageData,
+	bool, bLastRoundSurvived
+);
+
 
 UCLASS()
 class HEARTVENDINGMACHINE_API AHeartGameMode : public AGameModeBase
@@ -42,6 +49,44 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Heart|Core")
 	UHeartBalanceConfig* GetBalanceConfig() const { return BalanceConfig; }
+
+	// --- 스테이지 / 스토리 설정 ---
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Heart|Stage")
+	TObjectPtr<UDataTable> StageDataTable = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Heart|Stage")
+	int32 MaxStages = 10;
+
+	// 메인 메뉴 UI 완성 전 테스트용 (false로 두면 PIE 시작 시 바로 Stage 1 진입)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Heart|Stage")
+	bool bStartInMainMenu = true;
+
+	// --- 상태 조회 ---
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Heart|Stage")
+	EHeartGamePhase CurrentPhase = EHeartGamePhase::MainMenu;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Heart|Stage")
+	int32 CurrentStageIndex = 1;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Heart|Stage")
+	bool bLastRoundSurvived = false;
+
+	// --- 블루프린트(UI / NPC) 호출용 흐름 제어 함수 ---
+	UFUNCTION(BlueprintCallable, Category = "Heart|Stage")
+	void StartGame();
+
+	UFUNCTION(BlueprintCallable, Category = "Heart|Stage")
+	void BeginStagePlay();
+
+	UFUNCTION(BlueprintCallable, Category = "Heart|Stage")
+	void ProceedAfterOutro();
+
+	UFUNCTION(BlueprintPure, Category = "Heart|Stage")
+	bool GetStageData(int32 StageIndex, FHeartStageData& OutStageData) const;
+
+	// --- 상태 전환 이벤트 (UI, NPC, 카메라 연출이 구독) ---
+	UPROPERTY(BlueprintAssignable, Category = "Heart|Events")
+	FOnGamePhaseChanged OnGamePhaseChanged;
 
 public:
 	/** 에디터(BP_HeartGameMode)에서 DA_HeartBalance 할당 */
@@ -93,4 +138,6 @@ private:
 	/** 이상 징후 상태 머신용 내부 변수 */
 	float TimeUntilNextAnomaly = 0.0f;
 	int32 ActiveAnomalyIndex = INDEX_NONE;
+
+	void SetGamePhase(EHeartGamePhase NewPhase);
 };
