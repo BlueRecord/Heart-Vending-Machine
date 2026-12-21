@@ -86,14 +86,14 @@ void AHeartGameMode::Tick(float DeltaSeconds)
 	// 1. 쿨타임 & 지연 발동 큐 갱신
 	UpdateCooldowns(DeltaSeconds);
 	UpdatePendingActions(DeltaSeconds);
-	if (!bIsRoundActive) // 지연 액션 발동으로 즉시 실패한 경우 중단
+	if (!bIsRoundActive)
 	{
 		return;
 	}
 
 	// 2. 이상 징후 상태 머신 갱신 (순간 충격 포함)
 	UpdateAnomaly(DeltaSeconds);
-	if (!bIsRoundActive) // 순간 충격으로 즉시 실패한 경우 중단
+	if (!bIsRoundActive)
 	{
 		return;
 	}
@@ -101,7 +101,7 @@ void AHeartGameMode::Tick(float DeltaSeconds)
 	// 3. 라운드 타이머 차감
 	RuntimeState.RemainingTime = FMath::Max(0.0f, RuntimeState.RemainingTime - DeltaSeconds);
 
-	// 4. 자연 드리프트 + 이상 징후 드리프트 오프셋 적용
+	// 4. 자연 드리프트 + 이상 징후 드리프트 오프셋 적용 (동일 방향 감쇠 & 경계 저항)
 	const float BaseDrift = (BalanceConfig->BaseDriftSpeed
 		+ (RuntimeState.CurrentRound - 1) * BalanceConfig->DriftEscalationPerRound)
 		* CurrentDriftDirection;
@@ -115,9 +115,28 @@ void AHeartGameMode::Tick(float DeltaSeconds)
 		const FMachineAnomalyData& ActiveAnomaly = BalanceConfig->Anomalies[ActiveAnomalyIndex];
 		AnomalyDriftOffset = ActiveAnomaly.DriftVelocityOffset;
 		RecoveryMultiplier = ActiveAnomaly.MarginRecoveryMultiplier;
+
+		if ((BaseDrift * AnomalyDriftOffset > 0.0f) || (RuntimeState.CurrentBalance * AnomalyDriftOffset > 0.0f))
+		{
+			AnomalyDriftOffset *= AnomalySameDirDamping;
+		}
 	}
 
-	ApplyBalanceDelta((BaseDrift + AnomalyDriftOffset) * DeltaSeconds);
+	float TotalDrift = BaseDrift + AnomalyDriftOffset;
+
+	if (EdgeDampingStart < 100.0f
+		&& RuntimeState.CurrentBalance * TotalDrift > 0.0f
+		&& FMath::Abs(RuntimeState.CurrentBalance) > EdgeDampingStart)
+	{
+		const float EdgeDamping = FMath::GetMappedRangeValueClamped(
+			FVector2D(EdgeDampingStart, 100.0f),
+			FVector2D(1.0f, EdgeDampingMinMultiplier),
+			FMath::Abs(RuntimeState.CurrentBalance)
+		);
+		TotalDrift *= EdgeDamping;
+	}
+
+	ApplyBalanceDelta(TotalDrift * DeltaSeconds);
 
 	// 5. 과부하 타이머 또는 전력(여백) 자연 회복 처리
 	if (RuntimeState.bIsOverloaded)
@@ -188,8 +207,13 @@ bool AHeartGameMode::TryUseItem(int32 ItemIndex)
 		}
 	}
 
-	// 전력(여백) 소모 및 쿨타임은 클릭 즉시 적용 (음수 비용이면 전력 회복)
-	RuntimeState.CurrentMargin = FMath::Clamp(RuntimeState.CurrentMargin - Item.MarginCost, 0.0f, 100.0f);
+	// 전력(여백) 소모 및 쿨타임은 클릭 즉시 적용 (이상 징후 중 양수 비용만 완화)
+	float EffectiveMarginCost = Item.MarginCost;
+	if (EffectiveMarginCost > 0.0f && RuntimeState.AnomalyPhase == EAnomalyPhase::Active)
+	{
+		EffectiveMarginCost *= AnomalyMarginCostMultiplier;
+	}
+	RuntimeState.CurrentMargin = FMath::Clamp(RuntimeState.CurrentMargin - EffectiveMarginCost, 0.0f, 100.0f);
 	RuntimeState.TimeSinceLastInput = 0.0f;
 
 	if (Item.Cooldown > 0.0f)
@@ -283,7 +307,36 @@ void AHeartGameMode::UpdateAnomaly(float DeltaSeconds)
 		TimeUntilNextAnomaly -= DeltaSeconds;
 		if (TimeUntilNextAnomaly <= 0.0f)
 		{
-			ActiveAnomalyIndex = FMath::RandRange(0, BalanceConfig->Anomalies.Num() - 1);
+			if (bPreventSameDirAnomaly)
+			{
+				const float DangerThreshold = FMath::Max(20.0f, BalanceConfig->SafeZoneHalfWidth);
+				const float DangerSign = (FMath::Abs(RuntimeState.CurrentBalance) >= DangerThreshold)
+					? FMath::Sign(RuntimeState.CurrentBalance)
+					: 0.0f;
+
+				TArray<int32> SafeCandidates;
+				for (int32 i = 0; i < BalanceConfig->Anomalies.Num(); ++i)
+				{
+					const FMachineAnomalyData& Data = BalanceConfig->Anomalies[i];
+					const float AnomalyDir = !FMath::IsNearlyZero(Data.DriftVelocityOffset)
+						? FMath::Sign(Data.DriftVelocityOffset)
+						: FMath::Sign(Data.InstantBalanceImpulse);
+
+					if (FMath::IsNearlyZero(DangerSign) || (AnomalyDir * DangerSign <= 0.0f))
+					{
+						SafeCandidates.Add(i);
+					}
+				}
+
+				ActiveAnomalyIndex = (SafeCandidates.Num() > 0)
+					? SafeCandidates[FMath::RandRange(0, SafeCandidates.Num() - 1)]
+					: FMath::RandRange(0, BalanceConfig->Anomalies.Num() - 1);
+			}
+			else
+			{
+				ActiveAnomalyIndex = FMath::RandRange(0, BalanceConfig->Anomalies.Num() - 1);
+			}
+
 			const FMachineAnomalyData& NextAnomaly = BalanceConfig->Anomalies[ActiveAnomalyIndex];
 
 			RuntimeState.AnomalyPhase = EAnomalyPhase::Warning;
@@ -306,10 +359,15 @@ void AHeartGameMode::UpdateAnomaly(float DeltaSeconds)
 			RuntimeState.AnomalyRemainingTime = CurrentAnomaly.ActiveDuration;
 			RuntimeState.CurrentAnomalySound = CurrentAnomaly.ActiveSound;
 
-			// 발동 순간 충격량 적용
+			// 발동 순간 충격량 적용 (이미 같은 방향으로 쏠려 있으면 감쇠)
 			if (!FMath::IsNearlyZero(CurrentAnomaly.InstantBalanceImpulse))
 			{
-				ApplyBalanceDelta(CurrentAnomaly.InstantBalanceImpulse);
+				float EffectiveImpulse = CurrentAnomaly.InstantBalanceImpulse;
+				if (RuntimeState.CurrentBalance * EffectiveImpulse > 0.0f)
+				{
+					EffectiveImpulse *= AnomalySameDirDamping;
+				}
+				ApplyBalanceDelta(EffectiveImpulse);
 			}
 
 			UE_LOG(LogTemp, Warning, TEXT("[Anomaly] ACTIVE: %s (지속: %.1f초, 충격: %.1f, 드리프트: %.1f)"),
@@ -317,7 +375,6 @@ void AHeartGameMode::UpdateAnomaly(float DeltaSeconds)
 				CurrentAnomaly.ActiveDuration,
 				CurrentAnomaly.InstantBalanceImpulse,
 				CurrentAnomaly.DriftVelocityOffset);
-
 
 			if (BalanceConfig->bInstantFailAtLimit && FMath::Abs(RuntimeState.CurrentBalance) >= 100.0f)
 			{

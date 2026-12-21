@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
 #include "HeartTypes.h"
@@ -18,7 +17,6 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(
 	const FHeartStageData&, StageData,
 	bool, bLastRoundSurvived
 );
-
 
 UCLASS()
 class HEARTVENDINGMACHINE_API AHeartGameMode : public AGameModeBase
@@ -92,6 +90,27 @@ public:
 	/** 에디터(BP_HeartGameMode)에서 DA_HeartBalance 할당 */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Heart|Config")
 	TObjectPtr<UHeartBalanceConfig> BalanceConfig;
+
+	// --- 후반부 억까 방지 밸런스 보정 ---
+	/** 한쪽으로 쏠린 상태에서 같은 방향의 이상 징후 추첨 방지 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Heart|BalanceAssist")
+	bool bPreventSameDirAnomaly = true;
+
+	/** 같은 방향 이상 징후(드리프트·순간충격) 중첩 시 감쇠 배율 (0.45 = 45%만 적용) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Heart|BalanceAssist", meta = (ClampMin = "0.1", ClampMax = "1.0"))
+	float AnomalySameDirDamping = 0.45f;
+
+	/** 경계 저항이 시작되는 |Balance| 구간 (100으로 설정 시 비활성화) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Heart|BalanceAssist", meta = (ClampMin = "0.0", ClampMax = "100.0"))
+	float EdgeDampingStart = 65.0f;
+
+	/** |Balance| 100 직전에서 바깥 방향 드리프트 최소 배율 (0.5 = 최대 50% 감쇠) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Heart|BalanceAssist", meta = (ClampMin = "0.1", ClampMax = "1.0"))
+	float EdgeDampingMinMultiplier = 0.5f;
+
+	/** 이상 징후 발동 중 방어 클릭 마진 소모 배율 (0.7 = 30% 완화) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Heart|BalanceAssist", meta = (ClampMin = "0.1", ClampMax = "1.0"))
+	float AnomalyMarginCostMultiplier = 0.7f;
 
 	/** 매 틱 상태 갱신 시 방송 (UMG 게이지, 3D 조명 연동) */
 	UPROPERTY(BlueprintAssignable, Category = "Heart|Events")
